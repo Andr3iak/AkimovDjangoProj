@@ -1,15 +1,15 @@
 from django.contrib.auth import get_user_model
-from django.contrib.auth.mixins import LoginRequiredMixin
+from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db.models import Count, QuerySet
-from django.shortcuts import get_object_or_404, redirect
+from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse, reverse_lazy
 from django.utils import timezone
-from django.views.generic import (
-    CreateView, DeleteView, DetailView, ListView, UpdateView,
-)
-from django.shortcuts import render
+from django.utils.decorators import method_decorator
 from django.views import View
+from django.views.generic import (
+    CreateView, DeleteView, DetailView, UpdateView,
+)
 
 from core.constants import POSTS_BY_PAGE
 
@@ -19,7 +19,7 @@ from .models import Category, Comment, Post
 User = get_user_model()
 
 
-# ---------- Общие функции (п.9, 10, 13 Раздела 1; п.3, 4, 7 Раздела 2) ----------
+# ---------- Общие функции (п.9, 10, 13 Р.1; п.3, 4, 7 Р.2) ----------
 
 def get_posts_with_comments(
     posts: QuerySet | None = None,
@@ -70,11 +70,7 @@ class PostDetailView(DetailView):
         if post.author == self.request.user:
             return post
         return get_object_or_404(
-            Post,
-            pk=self.kwargs['post_id'],
-            is_published=True,
-            pub_date__lte=timezone.now(),
-            category__is_published=True,
+            get_posts_with_comments(), pk=self.kwargs['post_id']
         )
 
     def get_context_data(self, **kwargs):
@@ -85,50 +81,53 @@ class PostDetailView(DetailView):
 
 
 # ---------- Категория (п.6 Раздела 2: через category.posts) ----------
-class CategoryPostsView(ListView):
+class CategoryPostsView(View):
     template_name = 'blog/category.html'
-    paginate_by = POSTS_BY_PAGE
 
-    def get_queryset(self):
-        self.category = get_object_or_404(
+    def get(self, request, category_slug):
+        category = get_object_or_404(
             Category,
-            slug=self.kwargs['category_slug'],
+            slug=category_slug,
             is_published=True,
         )
-        return get_posts_with_comments(posts=self.category.posts)
-
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-        context['category'] = self.category
-        return context
-
-
-# ---------- Профиль (п.12 Раздела 1; п.6 Раздела 2: через user.posts) ----------
-class ProfileView(ListView):
-    template_name = 'blog/profile.html'
-    paginate_by = POSTS_BY_PAGE
-
-    def get_queryset(self):
-        self.profile_user = get_object_or_404(
-            User, username=self.kwargs['username']
+        page_obj = paginate_page(
+            request, get_posts_with_comments(posts=category.posts)
         )
-        if self.request.user == self.profile_user:
+        return render(
+            request,
+            self.template_name,
+            {'category': category, 'page_obj': page_obj},
+        )
+
+
+# ---------- Профиль (п.12 Р.1; п.6 Р.2: через user.posts) ----------
+class ProfileView(View):
+    template_name = 'blog/profile.html'
+
+    def get(self, request, username):
+        profile_user = get_object_or_404(User, username=username)
+        if request.user == profile_user:
             # Хозяин видит все свои посты — фильтр по опубликованности не нужен
-            return get_posts_with_comments(
-                posts=self.profile_user.posts,
+            posts = get_posts_with_comments(
+                posts=profile_user.posts,
                 is_published_filter=False,
             )
-        return get_posts_with_comments(posts=self.profile_user.posts)
-
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-        context['profile'] = self.profile_user
-        context['username'] = self.profile_user.username
-        return context
+        else:
+            posts = get_posts_with_comments(posts=profile_user.posts)
+        return render(
+            request,
+            self.template_name,
+            {
+                'profile': profile_user,
+                'username': profile_user.username,
+                'page_obj': paginate_page(request, posts),
+            },
+        )
 
 
 # ---------- Создание/редактирование/удаление поста ----------
-class PostCreateView(LoginRequiredMixin, CreateView):
+@method_decorator(login_required, name='dispatch')
+class PostCreateView(CreateView):
     model = Post
     form_class = PostForm
     template_name = 'blog/create.html'
@@ -143,13 +142,15 @@ class PostCreateView(LoginRequiredMixin, CreateView):
         )
 
 
-class _PostAuthorOnlyMixin(LoginRequiredMixin):
+@method_decorator(login_required, name='dispatch')
+class _PostAuthorOnlyMixin:
     """Пускает только автора; не-автора редиректит на просмотр поста."""
 
+    def get_object(self, queryset=None):
+        return get_object_or_404(Post, pk=self.kwargs['post_id'])
+
     def dispatch(self, request, *args, **kwargs):
-        if not request.user.is_authenticated:
-            return super().dispatch(request, *args, **kwargs)
-        post = get_object_or_404(Post, pk=kwargs['post_id'])
+        post = self.get_object()
         if post.author != request.user:
             return redirect('blog:post_detail', post_id=post.pk)
         return super().dispatch(request, *args, **kwargs)
@@ -183,7 +184,8 @@ class PostDeleteView(_PostAuthorOnlyMixin, DeleteView):
 
 
 # ---------- Комментарии ----------
-class AddCommentView(LoginRequiredMixin, CreateView):
+@method_decorator(login_required, name='dispatch')
+class AddCommentView(CreateView):
     model = Comment
     form_class = CommentForm
 
@@ -205,11 +207,15 @@ class AddCommentView(LoginRequiredMixin, CreateView):
         )
 
 
-class _CommentAuthorOnlyMixin(LoginRequiredMixin):
+@method_decorator(login_required, name='dispatch')
+class _CommentAuthorOnlyMixin:
+    """Пускает только автора комментария."""
+
+    def get_object(self, queryset=None):
+        return get_object_or_404(Comment, pk=self.kwargs['comment_id'])
+
     def dispatch(self, request, *args, **kwargs):
-        if not request.user.is_authenticated:
-            return super().dispatch(request, *args, **kwargs)
-        comment = get_object_or_404(Comment, pk=kwargs['comment_id'])
+        comment = self.get_object()
         if comment.author != request.user:
             return redirect('blog:post_detail', post_id=comment.post_id)
         return super().dispatch(request, *args, **kwargs)
@@ -250,7 +256,8 @@ class CommentDeleteView(_CommentAuthorOnlyMixin, DeleteView):
 
 
 # ---------- Профиль / регистрация ----------
-class ProfileEditView(LoginRequiredMixin, UpdateView):
+@method_decorator(login_required, name='dispatch')
+class ProfileEditView(UpdateView):
     model = User
     form_class = ProfileEditForm
     template_name = 'blog/user.html'

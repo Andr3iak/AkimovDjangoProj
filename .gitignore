@@ -1,3 +1,7 @@
+# Исключаем каталоги статики и html из версионного контроля
+static/
+static-dev/
+html/
 sent_emails/
 media/
 
