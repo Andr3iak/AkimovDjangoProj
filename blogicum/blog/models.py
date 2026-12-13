@@ -68,7 +68,7 @@ class Post(PublishedAndCreatedAt):
         User,
         on_delete=models.CASCADE,
         verbose_name='Автор публикации',
-        # related_name='posts',
+        related_name='posts',
         # Можно лучше:
         # Для автора, местоположения и категории нужно поле связи с
         # постами - related_name.
